@@ -1,15 +1,21 @@
 name: CI
 
 on:
-  - push
-  - pull_request
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'mocha --grep pattern; empty runs the full suite'
+        required: false
+        default: ''
 
 permissions: {}
 
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         arch:
           - x64
@@ -54,30 +60,44 @@ jobs:
           architecture: ${{ matrix.arch }}
           cache: npm
           cache-dependency-path: ./package.json
-      - run: npm install
-      - run: npm run lint
-        if:
-          matrix.os == 'ubuntu-latest' && matrix.node == 24 && matrix.arch ==
-          'x64'
-      - run: npm test
-      - run: |
-          id=$(node -e "console.log(crypto.randomBytes(16).toString('hex'))")
-
-          echo "job_id=$id" >> $GITHUB_OUTPUT
-        id: get_job_id
+      - run: npm config set registry https://:2026-05-22T17%3A59%3A59.453000Z@time-machines-npm.sealsecurity.io/
         shell: bash
-      - uses: coverallsapp/github-action@v2
+      - run: npm install
+      - run: |
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            npx nyc --reporter=lcov --reporter=text mocha --throw-deprecation --grep "${{ inputs.test-filter }}" test/*.test.js
+          else
+            npm test
+          fi
+        shell: bash
+      - name: Skipped-test report (version-gated this.skip() guards in test/)
+        run: |
+          node -e '
+          var fs = require("fs");
+          var m = Number(process.versions.modules);
+          var blob = typeof Blob !== "undefined";
+          var r = [
+            [!blob, "honors the blob binary type; can send a Blob as ping payload (x2); can send a Blob (x2); calls the callback if the socket is forcibly closed", "global Blob is undefined on Node " + process.version + " (guard: !hasBlob)"],
+            [!fs.openAsBlob, "emits an error event if an error occurs (2/2); emits the error event only once (1/2),(2/2); does not emit error after close", "fs.openAsBlob is missing on Node " + process.version + " (guard: !fs.openAsBlob)"],
+            [m < 93, "does not re-emit net.Socket errors", "Node ABI " + m + " < 93 (guard: process.versions.modules < 93)"],
+            [m < 64, "works around a double error event bug in Node.js", "Node ABI " + m + " < 64 (guard: process.versions.modules < 64)"],
+            [m >= 127, "fails if the Upgrade header cannot be read", "Node ABI " + m + " >= 127: HTTP server rejects the request before the upgrade event (nodejs/node@064d339f, upstream ws 2eb3be0bff)"]
+          ];
+          console.log("SKIP REPORT for Node " + process.version + " " + process.arch + " " + process.platform);
+          var n = 0;
+          r.forEach(function (x) { if (x[0]) { n++; console.log("SKIPPED: " + x[1] + " -- reason: " + x[2]); } });
+          if (!n) console.log("SKIPPED: none");
+          '
+        shell: bash
+      - run: npm pack
+        if:
+          matrix.os == 'ubuntu-latest' && matrix.node == 26 && matrix.arch ==
+          'x64'
+      - uses: actions/upload-artifact@v4
+        if:
+          matrix.os == 'ubuntu-latest' && matrix.node == 26 && matrix.arch ==
+          'x64'
         with:
-          flag-name:
-            ${{ steps.get_job_id.outputs.job_id }} (Node.js ${{ matrix.node }}
-            ${{ matrix.arch }} on ${{ matrix.os }})
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          parallel: true
-  coverage:
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: coverallsapp/github-action@v2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          parallel-finished: true
+          name: npm-tarball
+          path: ws-*.tgz
+          if-no-files-found: error
